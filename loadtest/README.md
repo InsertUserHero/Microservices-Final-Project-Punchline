@@ -42,8 +42,14 @@ $ip = "http://<cluster-ip>"
 | C | 4 / 4 | scale to 4 |
 | D | HPA 1–6 at 60% CPU | re-apply the manifests (restores HPAs and limits) |
 
-**Before run A** (the HPAs would override fixed replica counts, and a 250m CPU limit makes the
-saturation point reachable with laptop-sized load):
+Do all four runs, one at a time: **wait for each run to print its green "Done" line before
+changing anything in the cluster** (about 12 minutes per run). The order matters only in that runs
+A, B and C need the same setup; if you do D earlier, redo the setup step before A, B or C.
+
+### Setup for runs A, B and C
+
+The HPAs would override fixed replica counts, and a 250m CPU limit makes the saturation point
+reachable with laptop-sized load. All three runs must use the same limit, or their lines do not compare:
 
 ```powershell
 kubectl delete hpa input-service scoring-service -n punchline
@@ -53,7 +59,7 @@ kubectl delete hpa input-service scoring-service -n punchline
 kubectl set resources deploy/input-service -n punchline --limits=cpu=250m
 ```
 
-**Each of runs A–C** (change `1` to `2`, then `4`, and the run name to match):
+### Run A: 1 replica
 
 ```powershell
 kubectl scale deploy/input-service deploy/scoring-service -n punchline --replicas=1
@@ -69,7 +75,37 @@ kubectl rollout status deploy/input-service -n punchline
 
 `rollout status` matters: a new input-service pod is ready only after it has replayed Kafka.
 
-**Run D** (autoscaling): put the HPAs and the normal CPU limit back, start at 1 pod, and watch it scale:
+### Run B: 2 replicas (after A says Done)
+
+```powershell
+kubectl scale deploy/input-service deploy/scoring-service -n punchline --replicas=2
+```
+
+```powershell
+kubectl rollout status deploy/input-service -n punchline
+```
+
+```powershell
+./loadtest/run-steps.ps1 -Target $ip -Run B-2-replicas -Kube
+```
+
+### Run C: 4 replicas (after B says Done)
+
+```powershell
+kubectl scale deploy/input-service deploy/scoring-service -n punchline --replicas=4
+```
+
+```powershell
+kubectl rollout status deploy/input-service -n punchline
+```
+
+```powershell
+./loadtest/run-steps.ps1 -Target $ip -Run C-4-replicas -Kube
+```
+
+### Run D: autoscaling (after C says Done)
+
+Put the HPAs and the normal CPU limit back, start at 1 pod, and watch it scale:
 
 ```powershell
 kubectl apply -k deploy/k8s

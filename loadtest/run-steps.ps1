@@ -42,11 +42,21 @@ New-Item -ItemType Directory -Force $out | Out-Null
 try { Invoke-WebRequest "$Target/api/rooms/docs" -UseBasicParsing -TimeoutSec 10 | Out-Null }
 catch { throw "Cannot reach $Target ($($_.Exception.Message))" }
 
+function Invoke-Kubectl([string[]]$kubeArgs) {
+    # kubectl writes notes such as "No resources found" (e.g. no HPA during runs A-C) to stderr;
+    # in Windows PowerShell that must not count as an error.
+    $ErrorActionPreference = "Continue"
+    (& kubectl @kubeArgs 2>&1 | ForEach-Object {
+        if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message } else { "$_" }
+    }) -join "`n"
+}
+
 function Save-Kube([string]$prefix) {
     if (-not $Kube) { return }
-    $lines = @("# $(Get-Date -Format o)", "", "## kubectl get deploy", (kubectl get deploy -n punchline 2>&1 | Out-String),
-               "## kubectl get hpa", (kubectl get hpa -n punchline 2>&1 | Out-String),
-               "## kubectl top pods", (kubectl top pods -n punchline 2>&1 | Out-String))
+    $lines = @("# $(Get-Date -Format o)", "",
+               "## kubectl get deploy", (Invoke-Kubectl @("get", "deploy", "-n", "punchline")), "",
+               "## kubectl get hpa", (Invoke-Kubectl @("get", "hpa", "-n", "punchline")), "",
+               "## kubectl top pods", (Invoke-Kubectl @("top", "pods", "-n", "punchline")))
     $lines | Set-Content -Encoding utf8 "$prefix-kube.txt"
 }
 
