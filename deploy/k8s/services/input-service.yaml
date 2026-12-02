@@ -1,0 +1,43 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: input-service, namespace: punchline, labels: { app: input-service } }
+spec:
+  selector: { matchLabels: { app: input-service } }
+  template:
+    metadata: { labels: { app: input-service } }
+    spec:
+      containers:
+        - name: input-service
+          image: punchline/input-service      # rewritten by kustomization.yaml (images:)
+          ports: [{ containerPort: 8000 }]
+          envFrom:
+            - configMapRef: { name: punchline-config }
+          env:
+            - { name: SERVICE_NAME, value: input-service }
+            - name: POD_NAME
+              valueFrom: { fieldRef: { fieldPath: metadata.name } }
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }
+            limits: { cpu: 500m, memory: 256Mi }
+          readinessProbe: { httpGet: { path: /ready, port: 8000 }, periodSeconds: 10, failureThreshold: 3 }
+          livenessProbe: { httpGet: { path: /health, port: 8000 }, periodSeconds: 20, initialDelaySeconds: 30 }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: input-service, namespace: punchline }
+spec:
+  selector: { app: input-service }
+  ports: [{ port: 80, targetPort: 8000 }]
+---
+# Load-test runs A-C use fixed replicas: delete this HPA first (kubectl delete hpa input-service -n punchline),
+# then kubectl scale deploy/input-service --replicas=N. Re-apply it for run D.
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: { name: input-service, namespace: punchline }
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: input-service }
+  minReplicas: 1
+  maxReplicas: 6
+  metrics:
+    - type: Resource
+      resource: { name: cpu, target: { type: Utilization, averageUtilization: 60 } }

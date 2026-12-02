@@ -1,0 +1,40 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: auth-service, namespace: punchline, labels: { app: auth-service } }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: auth-service } }
+  template:
+    metadata: { labels: { app: auth-service } }
+    spec:
+      containers:
+        - name: auth-service
+          image: punchline/auth-service      # rewritten by kustomization.yaml (images:)
+          ports: [{ containerPort: 8000 }]
+          envFrom:
+            - configMapRef: { name: punchline-config }
+          env:
+            - { name: SERVICE_NAME, value: auth-service }
+            - { name: MONGODB_DB, value: auth }
+            - { name: JWT_PRIVATE_KEY_FILE, value: /secrets/jwt_private.pem }
+            - name: MONGODB_URI
+              valueFrom: { secretKeyRef: { name: punchline-secrets, key: MONGODB_URI } }
+            - name: POD_NAME
+              valueFrom: { fieldRef: { fieldPath: metadata.name } }
+          volumeMounts:
+            - { name: jwt, mountPath: /secrets, readOnly: true }
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }
+            limits: { cpu: 500m, memory: 256Mi }
+          readinessProbe: { httpGet: { path: /ready, port: 8000 }, periodSeconds: 10, failureThreshold: 3 }
+          livenessProbe: { httpGet: { path: /health, port: 8000 }, periodSeconds: 20, initialDelaySeconds: 20 }
+      volumes:
+        - name: jwt
+          secret: { secretName: punchline-jwt }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: auth-service, namespace: punchline }
+spec:
+  selector: { app: auth-service }
+  ports: [{ port: 80, targetPort: 8000 }]

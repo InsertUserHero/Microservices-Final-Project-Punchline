@@ -1,0 +1,1 @@
+# scoring-service needs only punchline-common

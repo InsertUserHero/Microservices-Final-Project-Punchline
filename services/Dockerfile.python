@@ -1,0 +1,26 @@
+# One image template for every Python service. Build from the repo root:
+#   docker build -f services/Dockerfile.python --build-arg SERVICE=auth-service -t punchline/auth-service .
+FROM python:3.12-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1
+
+WORKDIR /app
+
+# Shared library first: this layer is cached across services and rebuilds.
+COPY libs/punchline-common /libs/punchline-common
+RUN pip install /libs/punchline-common
+
+ARG SERVICE
+COPY services/${SERVICE}/requirements.txt ./requirements.txt
+RUN pip install -r requirements.txt
+
+COPY services/${SERVICE}/app ./app
+
+RUN useradd --create-home --uid 10001 appuser
+USER appuser
+
+EXPOSE 8000
+CMD ["uvicorn", "app.main:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "*"]

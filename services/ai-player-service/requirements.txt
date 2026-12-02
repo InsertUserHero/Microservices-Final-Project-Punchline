@@ -1,0 +1,2 @@
+# ai-player-service needs only punchline-common (httpx comes with it). The LLM is called over
+# Groq's OpenAI-compatible HTTP API, so no provider SDK is required.

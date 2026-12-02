@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+build/
+dist/
+
+# Local configuration and secrets (never commit these)
+.env
+secrets/
+*.pem
+
+# Node
+node_modules/
+
+# Load test output
+loadtest/results/
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Web client build output
+services/web-client/dist/

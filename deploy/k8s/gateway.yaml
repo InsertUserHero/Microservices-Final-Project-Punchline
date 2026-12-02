@@ -1,0 +1,47 @@
+# Gateway API (Cilium, pre-installed on DOKS) -> one DigitalOcean Load Balancer.
+# The Gateway forwards the full path, so each service serves under its own /api/<name> prefix.
+# /internal/... is deliberately NOT routed: it falls through to the web client.
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: punchline
+  namespace: punchline
+spec:
+  gatewayClassName: cilium
+  listeners:
+    - name: http
+      protocol: HTTP
+      port: 80
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: punchline-routes
+  namespace: punchline
+spec:
+  parentRefs: [{ name: punchline, sectionName: http }]
+  rules:
+    - matches: [{ path: { type: PathPrefix, value: /api/auth } }]
+      backendRefs: [{ name: auth-service, port: 80 }]
+    - matches: [{ path: { type: PathPrefix, value: /api/prompts } }]
+      backendRefs: [{ name: prompt-service, port: 80 }]
+    - matches: [{ path: { type: PathPrefix, value: /api/rooms } }]
+      backendRefs: [{ name: room-service, port: 80 }]
+    - matches: [{ path: { type: PathPrefix, value: /api/input } }]
+      backendRefs: [{ name: input-service, port: 80 }]
+    - matches: [{ path: { type: PathPrefix, value: /api/scoring } }]
+      backendRefs: [{ name: scoring-service, port: 80 }]
+    - matches: [{ path: { type: PathPrefix, value: /api/leaderboard } }]
+      backendRefs: [{ name: leaderboard-service, port: 80 }]
+    - matches:
+        - { path: { type: PathPrefix, value: /api/realtime } }
+        - { path: { type: PathPrefix, value: /ws } }
+      backendRefs: [{ name: realtime-service, port: 80 }]
+    - matches: [{ path: { type: PathPrefix, value: /api/stats } }]
+      backendRefs: [{ name: stats-service, port: 80 }]
+    - matches: [{ path: { type: PathPrefix, value: /admin } }]
+      backendRefs: [{ name: admin-dashboard, port: 80 }]
+    - matches: [{ path: { type: PathPrefix, value: /api/ai } }]
+      backendRefs: [{ name: ai-player-service, port: 80 }]
+    - matches: [{ path: { type: PathPrefix, value: / } }]
+      backendRefs: [{ name: web-client, port: 80 }]

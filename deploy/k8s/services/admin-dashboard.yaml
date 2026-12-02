@@ -1,0 +1,29 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: admin-dashboard, namespace: punchline, labels: { app: admin-dashboard } }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: admin-dashboard } }
+  template:
+    metadata: { labels: { app: admin-dashboard } }
+    spec:
+      containers:
+        - name: admin-dashboard
+          image: punchline/admin-dashboard   # rewritten by kustomization.yaml (images:)
+          ports: [{ containerPort: 8050 }]
+          envFrom:
+            - configMapRef: { name: punchline-config }
+          env:
+            - name: SESSION_SECRET
+              valueFrom: { secretKeyRef: { name: punchline-secrets, key: SESSION_SECRET } }
+          resources:
+            requests: { cpu: 100m, memory: 192Mi }
+            limits: { cpu: 500m, memory: 384Mi }
+          readinessProbe: { httpGet: { path: /admin/login, port: 8050 }, periodSeconds: 10 }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: admin-dashboard, namespace: punchline }
+spec:
+  selector: { app: admin-dashboard }
+  ports: [{ port: 80, targetPort: 8050 }]

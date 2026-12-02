@@ -1,0 +1,24 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: web-client, namespace: punchline, labels: { app: web-client } }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: web-client } }
+  template:
+    metadata: { labels: { app: web-client } }
+    spec:
+      containers:
+        - name: web-client
+          image: punchline/web-client        # rewritten by kustomization.yaml (images:)
+          ports: [{ containerPort: 80 }]
+          resources:
+            requests: { cpu: 50m, memory: 32Mi }
+            limits: { cpu: 200m, memory: 64Mi }
+          readinessProbe: { httpGet: { path: /, port: 80 }, periodSeconds: 10 }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: web-client, namespace: punchline }
+spec:
+  selector: { app: web-client }
+  ports: [{ port: 80, targetPort: 80 }]

@@ -1,0 +1,54 @@
+# kubectl apply -k deploy/k8s
+# deploy/scripts/cloud-up.ps1 rewrites the image owner and tag below.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - namespace.yaml
+  - configmap.yaml
+  - kafka.yaml
+  - services/admin-dashboard.yaml
+  - services/ai-player-service.yaml
+  - services/auth-service.yaml
+  - services/input-service.yaml
+  - services/leaderboard-service.yaml
+  - services/prompt-service.yaml
+  - services/realtime-service.yaml
+  - services/room-service.yaml
+  - services/scoring-service.yaml
+  - services/stats-service.yaml
+  - services/web-client.yaml
+  - gateway.yaml
+images:
+  - name: punchline/admin-dashboard
+    newName: ghcr.io/your-github-user/punchline-admin-dashboard
+    newTag: v1
+  - name: punchline/ai-player-service
+    newName: ghcr.io/your-github-user/punchline-ai-player-service
+    newTag: v1
+  - name: punchline/auth-service
+    newName: ghcr.io/your-github-user/punchline-auth-service
+    newTag: v1
+  - name: punchline/input-service
+    newName: ghcr.io/your-github-user/punchline-input-service
+    newTag: v1
+  - name: punchline/leaderboard-service
+    newName: ghcr.io/your-github-user/punchline-leaderboard-service
+    newTag: v1
+  - name: punchline/prompt-service
+    newName: ghcr.io/your-github-user/punchline-prompt-service
+    newTag: v1
+  - name: punchline/realtime-service
+    newName: ghcr.io/your-github-user/punchline-realtime-service
+    newTag: v1
+  - name: punchline/room-service
+    newName: ghcr.io/your-github-user/punchline-room-service
+    newTag: v1
+  - name: punchline/scoring-service
+    newName: ghcr.io/your-github-user/punchline-scoring-service
+    newTag: v1
+  - name: punchline/stats-service
+    newName: ghcr.io/your-github-user/punchline-stats-service
+    newTag: v1
+  - name: punchline/web-client
+    newName: ghcr.io/your-github-user/punchline-web-client
+    newTag: v1
