@@ -1,8 +1,16 @@
 # Punchline
 
-A real-time party game built as Python microservices: two players answer the same funny prompt, everyone else votes, and points land on a live leaderboard. A host screen shows the game on a projector, up to 8 players play on their phones, and everyone after that joins the audience and votes. It runs on DigitalOcean Kubernetes, with Kafka carrying the game's event flow, MongoDB Atlas (free tier) for storage, and a Plotly Dash admin dashboard.
+A real-time party game built as Python microservices: two players answer the same funny prompt, everyone else votes, and points land on a live leaderboard. A host screen shows the game on a projector, up to 8 players play on their phones, and everyone after that joins the audience and votes. AI players, whose answers an LLM writes, can fill empty seats. It runs on DigitalOcean Kubernetes, with Kafka carrying the game's event flow, MongoDB Atlas (free tier) for storage, and a Plotly Dash admin dashboard. A Locust load test measures how the vote path scales.
 
-Cloud setup and teardown: [CLOUD_SETUP.md](CLOUD_SETUP.md).
+More documentation:
+
+| Document | What it covers |
+| --- | --- |
+| [CLOUD_SETUP.md](CLOUD_SETUP.md) | Deploying to DigitalOcean and tearing it down |
+| [loadtest/README.md](loadtest/README.md) | Running the load test locally and in the cloud, and charting the results |
+| [docs/Punchline-Services.pdf](docs/Punchline-Services.pdf) | Every service: what it does, its endpoints, Kafka topics and MongoDB collections (built by `docs/build_services_pdf.py`) |
+| [docs/analysis/uml-diagrams.md](docs/analysis/uml-diagrams.md) | UML diagrams: components, deployment, state machine, sequences, classes, Kafka topics |
+| [docs/analysis/findings.md](docs/analysis/findings.md) | Design analysis: AI agents and whether to combine services |
 
 ## Build status
 
@@ -15,7 +23,8 @@ Cloud setup and teardown: [CLOUD_SETUP.md](CLOUD_SETUP.md).
 | Local stack with a gateway that mirrors the cloud routes | Done |
 | Kubernetes manifests, Gateway, HPA (input, scoring), deploy and teardown scripts | Done, not yet run in the cloud |
 | ai-player-service (LLM answers via Groq, random votes) | Done locally (unit and end-to-end tests pass); not yet deployed to the cloud |
-| Dashboard Pods and Kafka pages, Locust load test | Planned for December 6-7 |
+| Locust load test (`loadtest/`: simulated rooms with websockets, step runner, charts) | Built and tried locally; cloud runs A-D not yet done ([loadtest/README.md](loadtest/README.md)) |
+| Dashboard Pods and Kafka pages | Not built (use `kubectl top pods` and `kubectl get hpa` instead) |
 
 ## How it fits together
 
@@ -33,7 +42,7 @@ phones / host screen / dashboard
 - **room-service** owns game state and drives the state machine (LOBBY, ANSWERING, VOTING, TALLYING, MATCHUP_RESULT, ROUND_END, GAME_OVER). Every transition is a `game.events` message. Timers are stored in MongoDB, so a restart resumes every game.
 - **input-service** validates answers and votes from an in-memory cache rebuilt from Kafka, then publishes them. It has no database, so the vote path never spends the free Atlas tier's operation budget.
 - **scoring-service** buffers votes per matchup and tallies when room-service's `tally.requested` marker arrives on the same `votes.cast` partition. Offsets are committed only past fully tallied matchups, so a crash loses no votes.
-- **realtime-service** pushes room events to websockets. Any pod can serve any player: a new socket gets a fresh snapshot from room-service.
+- **realtime-service** pushes room events to websockets. Any pod can serve any player: a new socket gets a fresh snapshot from room-service. Each socket says which screen it is (`view=host` or `view=player`), so one signed-in account can host on a laptop and play on a phone.
 - **ai-player-service** runs the AI players. room-service asks it for a bot (the `ai_fill` setting or "Add an AI player"); it gets the bot a player token from auth-service, follows `game.events`, and answers and votes through input-service's public API like any player. An LLM (Groq's free tier, `openai/gpt-oss-20b` by default) writes each answer in the bot's persona; votes are random, so text other players typed never reaches the model. Without an API key, or if the LLM is slow or fails, bots use canned answers, so a game never waits on it.
 - **stats-service** turns the `metrics.requests` events that every service publishes into per-endpoint statistics (count, req/s, 4xx, 5xx, p50/p95/p99 from latency histograms).
 
@@ -43,7 +52,8 @@ phones / host screen / dashboard
 libs/punchline-common/      shared library used by every Python service
 services/
   Dockerfile.python         one image template for all Python services
-  <name>-service/           app/, tests/, requirements.txt
+  <name>-service/           app/, tests/, requirements.txt (auth, room, prompt, input, scoring,
+                            leaderboard, realtime, stats, ai-player)
   admin-dashboard/          Dash app (own Dockerfile, gunicorn)
   web-client/               React + Vite (own Dockerfile, nginx)
 deploy/
@@ -52,7 +62,9 @@ deploy/
   scripts/                  build-push.ps1, cloud-up.ps1, cloud-down.ps1
   cloud.env.example         template for secrets/cloud.env
 scripts/                    create_topics.sh, gen_keys.py, mint_tokens.py, run-tests.ps1
-tests/e2e/                  bots that play full games; resilience tests
+tests/e2e/                  bots that play full games; AI-player and resilience tests
+loadtest/                   Locust load test: locustfile.py, run-steps.ps1, analyze.py (results/ is git-ignored)
+docs/                       services reference PDF (and its builder), UML diagrams, design analysis
 docker-compose.yml          full local stack
 ```
 
@@ -104,9 +116,33 @@ Needs Docker Desktop and Python 3.12+ (Node 20+ only if you work on the web clie
    docker compose exec auth-service python -m app.cli create-admin admin localpass123
    ```
 
-4. Play: open http://localhost:8080 and choose **Host a new game on this screen**. Join from other browser tabs (each tab is its own player) or from your phone on the same network at `http://<your-computer-ip>:8080`. The dashboard is at http://localhost:8080/admin/.
+4. Play: open http://localhost:8080 and choose **Host a new game on this screen**. Join from other browser tabs (each guest tab is its own player) or from your phone on the same network at `http://<your-computer-ip>:8080`. If you are signed in to an account, every tab plays as that account: you can host in one tab and play in another as yourself. The dashboard is at http://localhost:8080/admin/.
 
 For web-client hot reload, run `npm install` and `npm run dev` in `services/web-client` and open http://localhost:5173 (it forwards API calls to the gateway on :8080).
+
+## AI players
+
+The host fills empty seats with AI players from the lobby: **AI players: Fill to 3 players** or **Fill to 8 players** (the `ai_fill` setting, applied when the game starts), or **Add an AI player** for one at a time. AI players answer, vote and score like anyone else and carry a BOT badge.
+
+- **Answers come from an LLM.** ai-player-service sends the prompt and the bot's persona to Groq's free tier (`openai/gpt-oss-20b`). The six personas are Dad Jokes, Chaos Gremlin, Deadpan, Drama Queen, Wholesome and Tech Bro. Answers arrive in about 0.3 s and are trimmed to the 80-character limit. Bots wait a human-like 3-12 s before submitting.
+- **Votes are random, on purpose.** The model never sees what other players typed, so there is no prompt-injection path, and AI votes add no bias of their own: human votes decide which answers win.
+- **It never blocks a game.** With no `LLM_API_KEY`, or when Groq is slow, rate-limited or returns nothing, a bot submits a canned answer for its persona.
+- **Free-tier limits:** 8,000 tokens per minute and 1,000 requests per day on this model. A full 8-player game uses about 40 requests. `GET /api/ai/admin/stats` (admin) shows LLM calls, failures, rate limits, latency and LLM vs canned answers.
+- **Configuration** (environment): `LLM_API_KEY`, `LLM_MODEL` (default `openai/gpt-oss-20b`), `LLM_BASE_URL` (any OpenAI-compatible API; default Groq), `LLM_REASONING_EFFORT` (default `low`; empty for models without reasoning).
+
+## Load testing
+
+`loadtest/` holds a Locust load test. Each simulated room is a host and 8 players with their own tokens and websockets, answering and voting as soon as each phase opens. It measures the HTTP latency of `POST /api/input/answers` and `/votes`, and the end-to-end Kafka pipeline (voting closed to result on screen). `run-steps.ps1` runs one configuration in load steps (40 to 320 players) and saves CSV and HTML results. `analyze.py` turns every run into p95-latency charts and a summary table for the report.
+
+```powershell
+.venv\Scripts\python -m pip install -r loadtest\requirements.txt
+```
+
+```powershell
+./loadtest/run-steps.ps1 -Target http://localhost:8080 -Run local-smoke -Rooms 1,3 -StepSeconds 40 -Workers 2
+```
+
+The four cloud runs (1, 2 and 4 fixed replicas, then the autoscaler) and the kubectl commands for each are in [loadtest/README.md](loadtest/README.md).
 
 ## Tests
 
@@ -120,7 +156,7 @@ For web-client hot reload, run `npm install` and `npm run dev` in `services/web-
 
 | Suite | What it covers |
 | --- | --- |
-| Unit and API tests (no Docker) | Every service's endpoints, including 401/403/409/410 cases; the state machine with timers, forfeits and restart; scoring math; safe offset commits; histogram percentiles; websocket messages per role |
+| Unit and API tests (no Docker) | Every service's endpoints, including 401/403/409/410 cases; the state machine with timers, forfeits and restart; scoring math; safe offset commits; histogram percentiles; websocket messages per role (including a host who also plays); AI players: personas, LLM and canned answers, random votes that never call the LLM, deadline handling, retries, and the Groq client's failure modes |
 | `tests/e2e/test_full_game.py` | Bots play a full 3-round game with an audience through the gateway. Every matchup's points are checked against the rules, scoring and leaderboard totals must match, and the usage stats must list every service's routes. Also checks the dashboard login. |
 | `tests/e2e/test_ai_players.py` | `ai_fill: minimum` tops one human up to 3 players and the AI players answer every prompt (all matchups scored, answers within 80 characters); `ai_fill: full` seats 8 with unique nicknames |
 | `tests/e2e/test_resilience.py` | Restart room-service mid-game (timers resume); start a fresh input-service mid-game (it replays Kafka); kill scoring-service mid-vote (no votes lost) |
@@ -160,7 +196,7 @@ Auth levels: **Public**; **Player** (any valid token: guest, registered or AI); 
 | scoring | GET | `/api/scoring/matchups/{id}`, `/games/{game_id}/matchups` | Player | Results |
 | leaderboard | GET | `/api/leaderboard/games/{game_id}`, `/players/{id}` | Player | Game board, player totals |
 | leaderboard | GET | `/api/leaderboard/alltime?registered_only=true` | Public | All-time top players (`registered_only` leaves out guests) |
-| realtime | WS | `/ws/rooms/{code}?token=<jwt>` | Player | Live game stream (join over REST first) |
+| realtime | WS | `/ws/rooms/{code}?token=<jwt>&view=host\|player` | Player | Live game stream (join over REST first). `view` says which screen this is, so one account can host and play |
 | realtime | GET | `/api/realtime/admin/connections` | Admin | Open sockets on this pod |
 | stats | GET | `/api/stats/endpoints`, `/endpoints/{service}`, `/timeseries`, `/services`, `/games`, `/live`, `/kafka` | Admin | Usage statistics and analytics |
 | ai-player | GET | `/api/ai/personas` | Player | AI personas (Dad Jokes, Chaos Gremlin, ...) |

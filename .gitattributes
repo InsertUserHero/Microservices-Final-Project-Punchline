@@ -1,0 +1,9 @@
+# Never convert line endings in binary files (core.autocrlf would otherwise corrupt them).
+*.pdf  binary
+*.png  binary
+*.jpg  binary
+*.ico  binary
+*.pem  binary
+
+# Shell scripts run inside Linux containers: keep LF even on Windows checkouts.
+*.sh   text eol=lf

@@ -114,7 +114,7 @@ SERVICES = [
             "creation and token refresh for players with accounts.",
             "admin-dashboard: admin login.",
             "Every other Python service: fetches the JWKS once and caches it to verify tokens.",
-            "ai-player-service (planned): <b>/internal/auth/ai-token</b>.",
+            "ai-player-service: <b>/internal/auth/ai-token</b>, one player token per AI player.",
         ],
     },
     {
@@ -148,7 +148,8 @@ SERVICES = [
         ],
         "services": [
             "prompt-service: <b>GET /internal/prompts/random</b> to draw prompts for each round (HTTP, service token).",
-            "ai-player-service (planned): <b>POST /internal/ai/players</b> to add AI players.",
+            "ai-player-service: <b>POST /internal/ai/players</b> to add an AI player (ai_fill on start, or the host's "
+            "Add an AI player button); 10-second timeout, called inside the room lock.",
         ],
         "tech": [
             "Kafka produces: <b>game.events</b> (every transition) and <b>tally.requested</b> markers on "
@@ -161,7 +162,7 @@ SERVICES = [
         "used_by": [
             "web-client: creating, joining, starting and running rooms; the My previous games screens.",
             "realtime-service: the internal snapshot for every new websocket.",
-            "input, scoring, leaderboard, realtime, stats and (planned) ai-player read its <b>game.events</b>.",
+            "input, scoring, leaderboard, realtime, stats and ai-player read its <b>game.events</b>.",
         ],
     },
     {
@@ -212,7 +213,7 @@ SERVICES = [
         ],
         "used_by": [
             "web-client: players and audience submit answers and votes.",
-            "ai-player-service (planned): AI answers and votes.",
+            "ai-player-service: AI answers and votes, sent with each AI player's own token.",
             "room, scoring and realtime consume the events it publishes.",
         ],
     },
@@ -275,11 +276,12 @@ SERVICES = [
         "prefix": "/ws and /api/realtime",
         "does": "The websocket hub and the only service clients keep a connection to. On connect it verifies the "
                 "token, fetches the room snapshot from room-service, checks the caller is the host, a player or "
-                "audience, and sends a personal snapshot. It then turns Kafka events into messages: each player "
-                "receives only their own prompts, and only eligible voters get vote buttons. Every pod reads every "
+                "audience, and sends a personal snapshot. The client says which screen it is (view=host for the "
+                "projector, view=player for a phone), so one signed-in account can host and play at the same "
+                "time. It then turns Kafka events into messages: each player receives only their own prompts, and only eligible voters get vote buttons. Every pod reads every "
                 "event, so any pod can serve any player without sticky sessions. It runs 2 fixed replicas.",
         "exposes": [
-            ("WS", "/ws/rooms/{code}?token=&lt;jwt&gt;", "Player", "Live game stream (join over REST first); "
+            ("WS", "/ws/rooms/{code}?token=&lt;jwt&gt;&amp;view=host|player", "Player", "Live game stream (join over REST first); "
              "close codes 4401, 4403, 4404, 4410"),
             ("GET", "/api/realtime/admin/connections", "Admin", "Open sockets per room on this pod"),
         ],
@@ -291,6 +293,47 @@ SERVICES = [
             "No database: connections and per-room state are in memory.",
         ],
         "used_by": ["web-client: host screen, player phones and audience phones."],
+    },
+    {
+        "name": "ai-player-service",
+        "port": "8008",
+        "prefix": "/api/ai",
+        "does": "Runs the AI players. When room-service asks for one, it picks a persona (Dad Jokes, Chaos Gremlin, "
+                "Deadpan, Drama Queen, Wholesome, Tech Bro) and a nickname not used in the room, gets the bot a "
+                "player token from auth-service and stores the bot. It then follows <b>game.events</b>: when "
+                "prompts are handed out, an LLM (Groq, openai/gpt-oss-20b) writes each bot's answer in its "
+                "persona's style; when voting opens, each eligible bot votes A or B <b>at random</b>, so text other "
+                "players typed never reaches the model (no prompt-injection path) and AI votes add no bias of "
+                "their own. Bots pause 3 to 12 s before answering and 1.5 to 6 s before voting, always finishing "
+                "before the deadline, and submit through input-service's public API with their own token, so "
+                "they pass the same checks as a human. With no API key, or when the LLM is slow, rate-limited or "
+                "returns nothing, a bot uses a canned answer for its persona, so a game never waits on the LLM.",
+        "exposes": [
+            ("GET", "/api/ai/personas", "Player", "The personas (id, name, description)"),
+            ("GET", "/api/ai/admin/stats", "Admin", "LLM calls, failures, empty replies, rate limits and latency; "
+             "LLM vs canned answers; answers and votes submitted; active bots"),
+            ("POST", "/internal/ai/players", "Service", "{room_code, persona?}: create and register a bot; returns "
+             "{player_id, nickname, persona}. No LLM call, so it stays fast"),
+            ("DELETE", "/internal/ai/players/{id}", "Service", "Forget a bot"),
+        ],
+        "cli": "python -m app.llm \"&lt;prompt&gt;\" (from services/ai-player-service) checks the API key: one answer per persona.",
+        "services": [
+            "auth-service: <b>POST /internal/auth/ai-token</b> (service token).",
+            "input-service: <b>POST /api/input/answers</b> and <b>/api/input/votes</b> with each bot's player "
+            "token; 403/404 are retried briefly because input-service may not have read the round yet.",
+            "Groq API: one chat completion per AI answer (reasoning_effort low, at most 4 calls at a time, "
+            "8 s timeout, one retry for an empty reply or a short rate limit).",
+        ],
+        "tech": [
+            "Kafka consumes (group <b>ai-player-svc</b>, from the latest offset): <b>game.events</b> "
+            "(prompts.assigned, voting.opened, settings, player.left, room.closed). Events past their deadline "
+            "are skipped. Produces <b>metrics.requests</b>.",
+            "MongoDB: database <b>ai</b>, collection <b>bots</b>, so a restarted pod still knows its bots.",
+        ],
+        "used_by": [
+            "room-service: ai_fill (top up to 3 or 8 players on start) and the host's Add an AI player button.",
+            "Admins: /api/ai/admin/stats.",
+        ],
     },
     {
         "name": "stats-service",
@@ -326,7 +369,7 @@ SERVICES = [
                 "The Overview page shows rooms, sockets, request rate, 4xx (client) and 5xx (server) rates, "
                 "service health and a request-rate chart; the Endpoints page shows the per-endpoint statistics "
                 "table with a latency chart for the selected route. It refreshes every 5 seconds and sends an "
-                "expired session back to the login page. Pods and Kafka pages are planned for December 6.",
+                "expired session back to the login page. Pods and Kafka pages are not built yet.",
         "exposes": [
             ("GET | POST", "/admin/login", "Public", "Sign-in form (admin accounts only)"),
             ("GET", "/admin/, /admin/endpoints", "Admin session", "Overview and Endpoints pages"),
@@ -373,8 +416,12 @@ INFRA = [
               "Game topics are keyed by room code, so a room's events stay in order on one partition."),
     ("MongoDB", "One database per service on one cluster: a local mongo:8 container, or MongoDB Atlas "
                 "(free M0 tier) in the cloud. No service reads another service's database."),
-    ("ai-player-service", "Planned for December 6: LLM agents that join rooms (via room-service's ai_fill "
-                          "setting), answer through input-service and vote like players."),
+    ("LLM API", "Groq's free tier (OpenAI-compatible chat completions, model openai/gpt-oss-20b) writes the "
+                "AI players' answers. The key is LLM_API_KEY (.env locally, the punchline-secrets Secret in the "
+                "cloud). Free-tier limits: 8,000 tokens per minute and 1,000 requests per day on this model."),
+    ("Load test", "Locust on the presenter's laptop (loadtest/): one simulated room = a host and 8 players with "
+                  "their own tokens and websockets, run in steps from 40 to 320 players against the public IP. "
+                  "run-steps.ps1 saves CSV and HTML results per step; analyze.py charts p95 latency per run."),
 ]
 
 TOPICS = [
@@ -384,7 +431,7 @@ TOPICS = [
                  ("Produced by", "room-service"),
                  ("Consumed by", "input-service (broadcast, from the earliest offset), realtime-service (broadcast, "
                                  "from the latest offset), leaderboard-service (group leaderboard-svc), stats-service "
-                                 "(group stats-svc), ai-player-service (planned, group ai-player-svc)")],
+                                 "(group stats-svc), ai-player-service (group ai-player-svc)")],
         "about": "The game's timeline: one message for every state change of every room. Each carries the room's "
                  "<b>room_seq</b>, which increases by one per message, so clients can ignore stale updates.",
         "events": [
@@ -527,6 +574,14 @@ DATABASES = [
         ],
     },
     {
+        "name": "ai", "owner": "ai-player-service",
+        "collections": [
+            ("bots", "One document per AI player: _id (the player id), room_code, nickname, persona, token (its "
+                     "player JWT) and expires_at. Written once per bot and reloaded on startup.",
+             "room_code; TTL on expires_at (removed when the token expires)"),
+        ],
+    },
+    {
         "name": "stats", "owner": "stats-service",
         "collections": [
             ("endpoint_minute", "One document per minute per service, method, route and kind (flushed in one bulk "
@@ -634,6 +689,7 @@ def build():
         ["scoring", "Tallies votes into points", "scoring", "results, scores / votes.cast"],
         ["leaderboard", "Game and all-time rankings", "leaderboard", "metrics / scores, game.over"],
         ["realtime", "Websocket hub", "none", "websocket metrics / game, answers, votes, results (broadcast)"],
+        ["ai-player", "AI players (LLM answers)", "ai", "metrics / game.events"],
         ["stats", "Usage statistics API", "stats", "none / metrics.requests, game.events"],
         ["admin-dashboard", "Monitoring UI", "none", "none"],
         ["web-client", "Game UI, accounts, history, leaderboard", "none", "none"],

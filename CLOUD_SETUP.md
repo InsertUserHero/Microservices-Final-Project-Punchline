@@ -10,6 +10,7 @@ How to create everything Punchline needs in the cloud, deploy it, and tear it do
 | Kafka volume (5 GiB block storage) | DigitalOcean | Billed per hour while it exists | Yes |
 | MongoDB cluster (M0) | MongoDB Atlas | Free | No (keep it: your data survives teardown) |
 | Container images | GitHub Container Registry (ghcr.io) | Free for public images | No |
+| LLM for AI players | Groq (free tier) | Free (8,000 tokens per minute, 1,000 requests per day on `openai/gpt-oss-20b`) | No |
 
 Check current prices at DigitalOcean's Kubernetes pricing page before you create the cluster. The cluster only costs money while it exists, so tear it down whenever you stop working (see [Teardown](#teardown)).
 
@@ -76,6 +77,10 @@ Service tokens are minted with the same key, so they work both locally and in th
 
 Service tokens last 30 days; mint new ones if you come back after that.
 
+For AI players, set `LLM_API_KEY` in `secrets/cloud.env` to your Groq API key: the same one as in your local `.env`, or a new one from https://console.groq.com/keys. ai-player-service reads it from the `punchline-secrets` Secret. If you leave it blank, AI players still play, using canned answers.
+
+When you are done, `secrets/cloud.env` should have values for `MONGODB_URI`, `SESSION_SECRET`, `SERVICE_TOKEN_ROOM`, `SERVICE_TOKEN_REALTIME`, `SERVICE_TOKEN_AI_PLAYER` and `LLM_API_KEY`. The `secrets/` folder is git-ignored, so none of this is ever committed.
+
 ### 5. GitHub Container Registry login
 
 1. On GitHub, open **Settings > Developer settings > Personal access tokens > Tokens (classic) > Generate new token**, with the `write:packages` scope.
@@ -136,11 +141,15 @@ kubectl get pods -n punchline
 kubectl get gateway punchline -n punchline
 ```
 
-Then open `http://<ip>/` on a laptop (host a game) and on your phone (join with the room code), and sign in to `http://<ip>/admin/` with the admin account. API docs are at `http://<ip>/api/<service>/docs`. From PowerShell you can also get a guest token:
+Then open `http://<ip>/` on a laptop (host a game) and on your phone (join with the room code), and sign in to `http://<ip>/admin/` with the admin account. To check the AI players, choose **AI players: Fill to 3 players** in the lobby and start with one human: the bots' answers should read like real jokes, not the canned ones. `kubectl logs -n punchline deploy/ai-player-service --tail 50` shows each answer as `(llm)` or `(canned)`. API docs are at `http://<ip>/api/<service>/docs`. From PowerShell you can also get a guest token:
 
 ```powershell
 Invoke-RestMethod -Method Post -Uri http://<ip>/api/auth/guest -ContentType application/json -Body '{"nickname":"Sam"}'
 ```
+
+### 9. Load test (for the report)
+
+Run it from your laptop against the public IP. [loadtest/README.md](loadtest/README.md) has every command: four runs (input and scoring fixed at 1, 2 and 4 replicas, then the autoscaler), about 50 minutes in total, followed by `analyze.py` for the charts. Create the cluster with `-NodeCount 3` for this, and tear it down when you have the results.
 
 ---
 
@@ -210,5 +219,6 @@ Delete any leftover `punchline` load balancer or volume with `doctl compute load
 | `ImagePullBackOff` | The ghcr.io package is private (setup step 5), or the owner or tag is wrong in `deploy/k8s/kustomization.yaml`. |
 | Pods not ready; logs show MongoDB timeouts | Atlas Network Access must allow `0.0.0.0/0`; check the URI and password in `secrets/cloud.env`, then rerun `cloud-up.ps1 -SkipBuild` and `kubectl rollout restart deploy -n punchline`. |
 | Pods not ready; logs show Kafka retries | `kubectl get pods -n punchline -l app=kafka` and `kubectl logs job/kafka-create-topics -n punchline`. |
+| AI players only give canned answers | `LLM_API_KEY` is missing or wrong in `secrets/cloud.env` (rerun `cloud-up.ps1 -SkipBuild` after fixing it, then `kubectl rollout restart deploy/ai-player-service -n punchline`), or the Groq free tier's daily limit is used up. `/api/ai/admin/stats` (admin token) shows the last LLM error. |
 | `401 INVALID_TOKEN` on internal calls | The service token was minted with a different key, or is over 30 days old. Mint a new one (setup step 4) and rerun `cloud-up.ps1 -SkipBuild`. |
 | `doctl` says unauthorized | The API token expired: run `doctl auth init` again. |

@@ -1,0 +1,5 @@
+# Load-test tools (run on your laptop, not in the cluster):
+#   .venv\Scripts\python -m pip install -r loadtest\requirements.txt
+locust>=2.40
+websocket-client>=1.8
+matplotlib>=3.9

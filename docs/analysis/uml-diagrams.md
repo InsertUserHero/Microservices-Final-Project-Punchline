@@ -1,14 +1,15 @@
 # Punchline — UML diagrams
 
 All diagrams are Mermaid, so they render on GitHub and in VS Code (with a Mermaid preview extension).
-They reflect the code as it is on 2026-11-30; anything marked **(planned)** is the proposed
-`ai-player-service` described in [findings.md](findings.md).
+They reflect the code as of 2026-12-02, including `ai-player-service` (LLM answers through Groq, random
+votes) and the websocket `view` parameter. The design reasoning is in [findings.md](findings.md); the load
+test that exercises this architecture is described in [loadtest/README.md](../../loadtest/README.md).
 
 1. [Component diagram](#1-component-diagram) — services, gateway, Kafka topics, databases
 2. [Deployment diagram](#2-deployment-diagram) — what runs where on DOKS
 3. [Room state machine](#3-room-state-machine) — room-service's phases
 4. [Sequence: one matchup end to end](#4-sequence-one-matchup-end-to-end) — answer → vote → tally → reveal
-5. [Sequence: AI player lifecycle (planned)](#5-sequence-ai-player-lifecycle-planned)
+5. [Sequence: AI player lifecycle](#5-sequence-ai-player-lifecycle)
 6. [Class diagram: key classes per service](#6-class-diagram-key-classes)
 7. [Kafka topic map](#7-kafka-topic-map) — who produces and who consumes each topic
 
@@ -34,7 +35,7 @@ flowchart LR
         LB["leaderboard-service<br/>rankings"]
         RT["realtime-service<br/>websocket hub"]
         STATS["stats-service<br/>usage stats"]
-        AI["ai-player-service<br/>(planned)"]
+        AI["ai-player-service<br/>AI players"]
     end
 
     K[("Kafka<br/>7 topics")]
@@ -48,7 +49,7 @@ flowchart LR
         DBST[(stats)]
     end
 
-    LLM["Claude API<br/>(planned)"]
+    LLM["Groq API<br/>(LLM, free tier)"]
 
     WC --> GW
     AD --> AUTH
@@ -60,7 +61,7 @@ flowchart LR
     ROOM -. "POST /internal/ai/players" .-> AI
     AI -. "POST /internal/auth/ai-token" .-> AUTH
     AI -. "POST /api/input/answers, votes" .-> INPUT
-    AI -. "messages.parse" .-> LLM
+    AI -. "chat completions" .-> LLM
     STATS -- "GET /health (every 15 s)" --> Services
 
     AUTH --- DBA
@@ -106,7 +107,7 @@ flowchart TB
             STATSD["stats-service ×1"]
             ADMIND["admin-dashboard ×1"]
             WEBD["web-client (nginx) ×1"]
-            AID["ai-player-service ×1 (planned)"]
+            AID["ai-player-service ×1"]
         end
         KAFKA[("Kafka StatefulSet ×1<br/>KRaft, 5 GiB volume")]
         CFG["ConfigMap + punchline-secrets"]
@@ -115,7 +116,7 @@ flowchart TB
 
     ATLAS[("MongoDB Atlas M0")]
     GHCR["ghcr.io images"]
-    ANTH["Anthropic API (planned)"]
+    ANTH["Groq API"]
 
     User --> LBX --> GWAPI --> Deployments
     Deployments --> KAFKA
@@ -200,7 +201,7 @@ sequenceDiagram
 
 ---
 
-## 5. Sequence: AI player lifecycle (planned)
+## 5. Sequence: AI player lifecycle
 
 ```mermaid
 sequenceDiagram
@@ -210,7 +211,7 @@ sequenceDiagram
     participant AI as ai-player-service
     participant A as auth-service
     participant K as Kafka
-    participant LLM as Claude API
+    participant LLM as Groq API
     participant IN as input-service
 
     H->>R: POST /api/rooms/{code}/start (ai_fill = minimum/full)
@@ -225,12 +226,13 @@ sequenceDiagram
 
     K-->>AI: game.events / prompts.assigned
     loop each matchup an AI bot authors
-        AI->>LLM: AnswerAgent: persona + prompt → answer (≤ 80 chars)
-        alt LLM ok within 8 s
-            LLM-->>AI: {answer}
-        else timeout / error / refusal
-            AI->>AI: canned answer for persona
+        AI->>LLM: AnswerAgent: persona + prompt (reasoning_effort low)
+        alt reply within 8 s
+            LLM-->>AI: answer text, trimmed to 80 chars
+        else empty reply, timeout, error or rate limit
+            AI->>AI: one retry, then a canned answer for the persona
         end
+        AI->>AI: human-like pause (3-12 s, before the deadline)
         AI->>IN: POST /api/input/answers (bot's own token)
     end
 
@@ -241,7 +243,7 @@ sequenceDiagram
         AI->>IN: POST /api/input/votes (bot's own token)
     end
 
-    K-->>AI: game.events / game.over or room.closed
+    K-->>AI: game.events / room.closed (bots stay for rematches until then)
     AI->>AI: forget the room's bots
 ```
 
@@ -250,7 +252,7 @@ sequenceDiagram
 ## 6. Class diagram (key classes)
 
 Shows each service's main classes and the shared library they all build on. Existing names are taken
-from the code; `ai-player-service` names follow the design doc (planned).
+from the code.
 
 ```mermaid
 classDiagram
@@ -289,7 +291,7 @@ classDiagram
     }
 
     namespace room_service {
-        class RoomEngine {
+        class GameEngine {
             +create_room()
             +join()
             +start()
@@ -350,9 +352,10 @@ classDiagram
 
     namespace ai_player_service {
         class AIPlayerRegistry {
-            +create(room_code, persona)
+            +choose_persona(room_code, requested)
+            +add(room_code, player_id, ...)
             +bots_in(room_code)
-            +forget(room_code)
+            +remove_room(room_code)
         }
         class Persona {
             +id
@@ -360,9 +363,9 @@ classDiagram
             +style
         }
         class GameEventListener {
-            +on_prompts_assigned()
-            +on_voting_opened()
-            +on_game_over()
+            +on_event(event)
+            -_answer(bot, matchup)
+            -_vote(bot, matchup)
         }
         class AnswerAgent {
             +answer(persona, prompt) str
@@ -371,8 +374,8 @@ classDiagram
             +vote() slot
         }
         class LLMClient {
-            +parse(system, user, schema)
-            timeout 8s
+            +complete(system, user) str
+            timeout 8s, 4 in flight
         }
         class InputClient {
             +submit_answer()
@@ -380,9 +383,9 @@ classDiagram
         }
     }
 
-    RoomEngine --> RoomStore
-    RoomEngine --> EventProducer
-    RoomEngine --> ServiceClient : prompts / ai
+    GameEngine --> RoomStore
+    GameEngine --> EventProducer
+    GameEngine --> ServiceClient : prompts / ai
     RoomCache *-- CachedRoom
     Tallier *-- OpenMatchup
     Tallier --> MatchupRepository
@@ -411,7 +414,7 @@ flowchart LR
     RT[realtime-service]
     PROMPT[prompt-service]
     STATS[stats-service]
-    AI["ai-player-service (planned)"]
+    AI["ai-player-service"]
     ALL["every Python service"]
 
     GE{{game.events}}
