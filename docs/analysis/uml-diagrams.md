@@ -47,6 +47,7 @@ flowchart LR
         DBS[(scoring)]
         DBL[(leaderboard)]
         DBST[(stats)]
+        DBAI[(ai)]
     end
 
     LLM["Groq API<br/>(LLM, free tier)"]
@@ -70,6 +71,7 @@ flowchart LR
     SCORE --- DBS
     LB --- DBL
     STATS --- DBST
+    AI --- DBAI
 
     ROOM <--> K
     INPUT <--> K

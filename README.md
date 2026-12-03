@@ -21,9 +21,9 @@ More documentation:
 | web client (player, audience and host screens; accounts, my previous games, leaderboard) | Done |
 | admin dashboard: login, Overview and Endpoints pages | Done |
 | Local stack with a gateway that mirrors the cloud routes | Done |
-| Kubernetes manifests, Gateway, HPA (input, scoring), deploy and teardown scripts | Done, not yet run in the cloud |
-| ai-player-service (LLM answers via Groq, random votes) | Done locally (unit and end-to-end tests pass); not yet deployed to the cloud |
-| Locust load test (`loadtest/`: simulated rooms with websockets, step runner, charts) | Built and tried locally; cloud runs A-D not yet done ([loadtest/README.md](loadtest/README.md)) |
+| Kubernetes manifests, Gateway, HPA (input, scoring), deploy and teardown scripts | Done; deployed and run on DigitalOcean (DOKS) |
+| ai-player-service (LLM answers via Groq, random votes) | Done; unit and end-to-end tests pass, deployed in the cloud |
+| Locust load test (`loadtest/`: simulated rooms with websockets, step runner, charts) | Done; four cloud runs completed (see [Load testing](#load-testing)) |
 | Dashboard Pods and Kafka pages | Not built (use `kubectl top pods` and `kubectl get hpa` instead) |
 
 ## How it fits together
@@ -120,6 +120,20 @@ Needs Docker Desktop and Python 3.12+ (Node 20+ only if you work on the web clie
 
 For web-client hot reload, run `npm install` and `npm run dev` in `services/web-client` and open http://localhost:5173 (it forwards API calls to the gateway on :8080).
 
+## Deploying to the cloud
+
+Full steps (accounts, MongoDB Atlas, secrets, registry login, teardown) are in [CLOUD_SETUP.md](CLOUD_SETUP.md). In short, once `secrets/cloud.env` is filled in and Docker is logged in to ghcr.io:
+
+```powershell
+./deploy/scripts/cloud-up.ps1 -GhcrOwner <your-github-username>
+```
+
+It creates the DigitalOcean Kubernetes cluster, builds and pushes every image, deploys Kafka and all services, and prints the public IP. Seed the prompts and create an admin once (CLOUD_SETUP.md step 7). Tear everything down with:
+
+```powershell
+./deploy/scripts/cloud-down.ps1
+```
+
 ## AI players
 
 The host fills empty seats with AI players from the lobby: **AI players: Fill to 3 players** or **Fill to 8 players** (the `ai_fill` setting, applied when the game starts), or **Add an AI player** for one at a time. AI players answer, vote and score like anyone else and carry a BOT badge.
@@ -144,6 +158,12 @@ The host fills empty seats with AI players from the lobby: **AI players: Fill to
 
 The four cloud runs (1, 2 and 4 fixed replicas, then the autoscaler) and the kubectl commands for each are in [loadtest/README.md](loadtest/README.md).
 
+**Results from the DigitalOcean runs** (2 nodes, 40 to 320 simulated players):
+
+- Answer and vote p95 latency stayed at roughly 80-210 ms in every run, up to 320 players. input-service peaked at about 180m of its 250m CPU limit with one pod, so adding replicas changed little.
+- With the autoscaler (run D), input-service scaled from 1 to 6 pods and scoring-service from 1 to 2 as load grew, with at most 3 failed requests in any step.
+- End-to-end latency (voting closed to result on screen) was about 0.7-0.9 s at 160 players regardless of replica count. The bottleneck is room-service: a single replica that writes every state change to the free MongoDB Atlas tier, so creating, joining and starting rooms slowed to 1-3 s under load. Scaling further would need a paid database tier or rooms split across several room-service replicas.
+
 ## Tests
 
 ```powershell
@@ -167,43 +187,130 @@ Every HTTP request to every service, and every websocket connect and close, is t
 
 ## API
 
-Every service serves under `/api/<name>/` and has interactive docs at `/api/<name>/docs`. Errors always look like `{"error": {"code", "message", "request_id"}}`.
+All endpoints are reached through the gateway: `http://localhost:8080` locally, `http://<cluster-ip>` in the cloud. Each service serves under `/api/<name>/` and has interactive OpenAPI docs at `/api/<name>/docs` (for example http://localhost:8080/api/rooms/docs).
 
-Auth levels: **Public**; **Player** (any valid token: guest, registered or AI); **Host** (the player who created the room); **Admin** (`role: admin`); **Service** (`role: service`, internal routes only, never routed by the Gateway).
+- **Authentication:** send `Authorization: Bearer <access_token>` (get a token from `/api/auth/guest`, `/login` or `/register`). Tokens are RS256 JWTs signed by auth-service; every service verifies them locally against the JWKS.
+- **Auth levels:** **Public** (no token); **Player** (any valid token: guest, registered or AI; admins pass too); **Host** (a player whose id is the room's `host_id`); **Admin** (`role: admin`); **Service** (`role: service`).
+- **Internal routes** (`/internal/...`) are service-to-service only: the gateway never routes them, and they also require a service token.
+- **Errors** always have one shape: `{"error": {"code": "ALREADY_VOTED", "message": "...", "request_id": "..."}}`. Common statuses: 401 missing or invalid token, 403 wrong role or not allowed, 404 not found, 409 conflict, 410 too late, 422 invalid body, 502 another service is unreachable.
 
-| Service | Method | Path | Auth | Purpose |
+### auth-service (`/api/auth`)
+
+| Method | Path | Auth | Input | Returns |
 | --- | --- | --- | --- | --- |
-| auth | POST | `/api/auth/register`, `/login`, `/guest`, `/refresh` | Public | Accounts and tokens |
-| auth | GET | `/api/auth/me` | Player | Current user |
-| auth | GET | `/api/auth/.well-known/jwks.json` | Public | Public key for local token checks |
-| auth | GET / PATCH | `/api/auth/admin/users`, `/admin/users/{id}/role` | Admin | Manage users |
-| auth | POST | `/internal/auth/ai-token` | Service | Token for an AI player |
-| room | POST | `/api/rooms` | Player | Create a room (caller becomes host) |
-| room | GET | `/api/rooms/{code}` | Player | Room snapshot |
-| room | POST | `/api/rooms/{code}/join`, `/leave` | Player | Join as player (lobby, under 8) or audience |
-| room | PATCH | `/api/rooms/{code}/settings` | Host | Rounds, timers, `ai_fill` (off, minimum, full), family friendly |
-| room | POST | `/api/rooms/{code}/start`, `/rematch`, `/skip`, `/kick/{id}`, `/ai-players` | Host | Run the game |
-| room | GET | `/api/rooms/{code}/my-prompts` | Player | This player's prompts |
-| room | GET | `/api/rooms/admin/active`, `/admin/games` | Admin | Live rooms, finished games |
-| room | GET | `/api/rooms/history/me`, `/history/{game_id}` | Player | The caller's finished games; one game with every prompt, answer and score (players in that game only) |
-| room | GET | `/internal/rooms/{code}/snapshot` | Service | Full snapshot for realtime-service |
-| prompt | GET | `/api/prompts/packs` | Player | Prompt packs |
-| prompt | GET / POST / PUT / DELETE | `/api/prompts`, `/api/prompts/{id}` | Admin | Manage prompts |
-| prompt | GET | `/internal/prompts/random` | Service | Draw prompts for a round |
-| input | POST | `/api/input/answers` | Player | 202; 403 not yours; 409 already answered; 410 time is up |
-| input | POST | `/api/input/votes` | Player | 202; 403 author or not in room; 409 already voted; 410 closed |
-| input | GET | `/api/input/answers/{code}/status`, `/votes/{matchup_id}/count` | Host | Progress |
-| scoring | GET | `/api/scoring/matchups/{id}`, `/games/{game_id}/matchups` | Player | Results |
-| leaderboard | GET | `/api/leaderboard/games/{game_id}`, `/players/{id}` | Player | Game board, player totals |
-| leaderboard | GET | `/api/leaderboard/alltime?registered_only=true` | Public | All-time top players (`registered_only` leaves out guests) |
-| realtime | WS | `/ws/rooms/{code}?token=<jwt>&view=host\|player` | Player | Live game stream (join over REST first). `view` says which screen this is, so one account can host and play |
-| realtime | GET | `/api/realtime/admin/connections` | Admin | Open sockets on this pod |
-| stats | GET | `/api/stats/endpoints`, `/endpoints/{service}`, `/timeseries`, `/services`, `/games`, `/live`, `/kafka` | Admin | Usage statistics and analytics |
-| ai-player | GET | `/api/ai/personas` | Player | AI personas (Dad Jokes, Chaos Gremlin, ...) |
-| ai-player | GET | `/api/ai/admin/stats` | Admin | LLM calls, failures and latency; LLM vs canned answers; answers and votes submitted |
-| ai-player | POST / DELETE | `/internal/ai/players`, `/internal/ai/players/{id}` | Service | Create a bot for a room (called by room-service); remove one |
+| POST | `/api/auth/register` | Public | `{username (3-20 letters, digits, _), password (8+ chars)}` | 201 `{access_token, refresh_token, expires_in, user}`; 409 `USERNAME_TAKEN` |
+| POST | `/api/auth/login` | Public | `{username, password}` | `{access_token, refresh_token, expires_in, user}`; 401 `INVALID_CREDENTIALS` |
+| POST | `/api/auth/guest` | Public | `{nickname (1-16 chars)}` | `{access_token, expires_in, user_id}`: a 2-hour guest token; nothing is stored |
+| POST | `/api/auth/refresh` | Public | `{refresh_token}` | `{access_token, expires_in}` (picks up role changes) |
+| GET | `/api/auth/me` | Player | - | The caller: `{id, username, nickname, role, is_guest, is_ai}` |
+| GET | `/api/auth/.well-known/jwks.json` | Public | - | The public signing key (JWKS) other services use to verify tokens |
+| GET | `/api/auth/admin/users` | Admin | `?page=1&size=20` | `{items: [user], page, size, total}` |
+| PATCH | `/api/auth/admin/users/{user_id}/role` | Admin | `{role: "player" or "admin"}` | The updated user |
+| POST | `/internal/auth/ai-token` | Service | `{nickname, persona}` | A player token with `is_ai: true` for an AI player |
 
-### Example: one vote, end to end
+### room-service (`/api/rooms`)
+
+| Method | Path | Auth | Input | Returns |
+| --- | --- | --- | --- | --- |
+| POST | `/api/rooms` | Player | Optional settings: `{rounds (1-5), answer_seconds (5-180), vote_seconds (3-60), reveal_seconds, round_end_seconds, ai_fill ("off", "minimum" or "full"), family_friendly, pack}` | 201 `{room_code, host_id, settings}`; the caller becomes the host (a screen, not a player) |
+| GET | `/api/rooms/{code}` | Player | - | Public snapshot: phase, round, players, audience count, deadline, current matchup, standings |
+| POST | `/api/rooms/{code}/join` | Player | - | `{role, player_id, nickname}`: `player` in the lobby while under 8 players, otherwise `audience` |
+| POST | `/api/rooms/{code}/leave` | Player | - | 204 |
+| PATCH | `/api/rooms/{code}/settings` | Host | Any of the settings above | `{settings}`; only between games (409 otherwise) |
+| POST | `/api/rooms/{code}/start` | Host | - | `{game_id}`. Tops up with AI players per `ai_fill`, then starts; needs 3+ players |
+| POST | `/api/rooms/{code}/rematch` | Host | - | `{game_id}`: a new game with the same players, after game over |
+| POST | `/api/rooms/{code}/skip` | Host | - | 204; ends the current timer now |
+| POST | `/api/rooms/{code}/kick/{player_id}` | Host | - | 204; removes a player (human or AI), who cannot rejoin |
+| POST | `/api/rooms/{code}/ai-players` | Host | Optional `{persona}` | 201 `{id, nickname, is_ai}`; adds one AI player in the lobby |
+| POST | `/api/rooms/{code}/close` | Host | - | 204; closes the room before or after a game and disconnects everyone |
+| GET | `/api/rooms/{code}/my-prompts` | Player | - | `{prompts: [{matchup_id, prompt_text, answered}]}` for this round |
+| GET | `/api/rooms/history/me` | Player | `?limit=20` | `{games}`: the caller's finished games, newest first |
+| GET | `/api/rooms/history/{game_id}` | Player | - | One finished game with every prompt, answer, author, vote and score; 403 unless you played in it (or are an admin) |
+| GET | `/api/rooms/admin/active` | Admin | - | `{rooms}`: live rooms and their phases |
+| GET | `/api/rooms/admin/games` | Admin | `?page=1&size=20` | `{items, page, size, total}`: finished games |
+| GET | `/internal/rooms/{code}/snapshot` | Service | - | Full snapshot (authors, eligible voters, audience) for realtime-service |
+
+### prompt-service (`/api/prompts`)
+
+| Method | Path | Auth | Input | Returns |
+| --- | --- | --- | --- | --- |
+| GET | `/api/prompts/packs` | Player | - | `{packs: [{name, prompt_count, family_friendly_count}]}` |
+| GET | `/api/prompts` | Admin | `?q=&pack=&active=&page=1&size=20` | Paged search of the prompt library, with stats (times used, sweeps, closest vote) |
+| POST | `/api/prompts` | Admin | `{text (5-200 chars), pack, tags, family_friendly}` | 201 the new prompt |
+| GET | `/api/prompts/{prompt_id}` | Admin | - | One prompt |
+| PUT | `/api/prompts/{prompt_id}` | Admin | Any of `{text, pack, tags, family_friendly, active}` | The updated prompt |
+| DELETE | `/api/prompts/{prompt_id}` | Admin | - | Soft delete: the prompt stops being drawn but keeps its stats |
+| GET | `/internal/prompts/random` | Service | `?count=&pack=&family_friendly=&exclude=id1,id2` | Random prompts for a round, skipping ones the room has seen |
+
+### input-service (`/api/input`)
+
+| Method | Path | Auth | Input | Returns |
+| --- | --- | --- | --- | --- |
+| POST | `/api/input/answers` | Player | `{room_code, matchup_id, text (1-80 chars)}` | 202 `{status: "accepted"}`; 403 `NOT_YOUR_MATCHUP`; 409 `ALREADY_ANSWERED`; 410 `ANSWERING_CLOSED`; 404 no game in that room |
+| POST | `/api/input/votes` | Player | `{room_code, matchup_id, answer_slot: "A" or "B"}` | 202 `{status: "accepted"}`; 403 `OWN_MATCHUP` or `NOT_IN_ROOM`; 409 `ALREADY_VOTED`; 410 `VOTING_CLOSED` |
+| GET | `/api/input/answers/{room_code}/status` | Host | - | `{players: [{player_id, answered, total}]}` (no answer text) |
+| GET | `/api/input/votes/{matchup_id}/count` | Host | - | `{matchup_id, votes, eligible}` |
+
+### scoring-service (`/api/scoring`)
+
+| Method | Path | Auth | Input | Returns |
+| --- | --- | --- | --- | --- |
+| GET | `/api/scoring/matchups/{matchup_id}` | Player | - | One matchup's result: `{votes {A, B}, points {A, B}, authors, sweep, status, winner_id, ...}` |
+| GET | `/api/scoring/games/{game_id}/matchups` | Player | - | `{game_id, matchups}`: every result of a game |
+
+### leaderboard-service (`/api/leaderboard`)
+
+| Method | Path | Auth | Input | Returns |
+| --- | --- | --- | --- | --- |
+| GET | `/api/leaderboard/games/{game_id}` | Player | - | `{game_id, players: [{player_id, nickname, total, rank}]}` |
+| GET | `/api/leaderboard/alltime` | Public | `?limit=20&include_ai=false&registered_only=false` | `{players: [{player_id, nickname, games_played, wins, total_points, rank}]}`; `registered_only=true` leaves out guests and AI players |
+| GET | `/api/leaderboard/players/{player_id}` | Player | - | One player's all-time totals and rank |
+
+### realtime-service (`/ws`, `/api/realtime`)
+
+| Method | Path | Auth | Input | Returns |
+| --- | --- | --- | --- | --- |
+| WS | `/ws/rooms/{code}?token=<jwt>&view=host\|player` | Player (host, player or audience of the room) | Join over REST first. `view` says which screen this is, so one account can host and play | A live stream of JSON messages (below). Close codes: 4401 bad token, 4403 not in the room, 4404 no such room, 4409 kicked, 4410 room closed |
+| GET | `/api/realtime/admin/connections` | Admin | - | Open sockets per room on this pod |
+
+Every websocket message is `{type, seq, data}`. `seq` increases with each game event, so clients ignore stale messages. Types: `snapshot` (on every connect: phase, players, your role, your prompts, standings), `player_joined`, `player_left`, `settings_changed`, `game_started`, `round_started`, `your_prompts` (players only, their own prompts), `answer_progress`, `answering_closed`, `voting_opened` (prompt, both answers, `can_vote` for you), `vote_progress`, `voting_closed`, `matchup_result`, `leaderboard`, `round_ended`, `game_over`, `room_closed`, `kicked`, and `ping` (reply `{"type": "pong"}`).
+
+### stats-service (`/api/stats`, all Admin)
+
+This is the required administrative usage-statistics endpoint (see [Usage statistics](#usage-statistics-the-admin-endpoint)).
+
+| Method | Path | Auth | Input | Returns |
+| --- | --- | --- | --- | --- |
+| GET | `/api/stats/endpoints` | Admin | `?window=1h` (`m`, `h` or `d`) | Per service and route: count, req/s, 4xx, 5xx, p50, p95, p99 and max latency |
+| GET | `/api/stats/endpoints/{service}` | Admin | `?window=1h` | The same, for one service |
+| GET | `/api/stats/timeseries` | Admin | `?service=&route=&window=1h` | Requests and latency per minute, for charts |
+| GET | `/api/stats/services` | Admin | - | Each service up or down (from health probes) and its active pods |
+| GET | `/api/stats/games` | Admin | `?window=7d` | Games, players, audience, average length and AI share |
+| GET | `/api/stats/live` | Admin | - | Active rooms, open sockets, req/s, 4xx and 5xx rates, events/s |
+| GET | `/api/stats/kafka` | Admin | - | Messages per minute by topic and lag by consumer group |
+
+### ai-player-service (`/api/ai`)
+
+| Method | Path | Auth | Input | Returns |
+| --- | --- | --- | --- | --- |
+| GET | `/api/ai/personas` | Player | - | `{personas: [{id, name, description}]}` (Dad Jokes, Chaos Gremlin, Deadpan, Drama Queen, Wholesome, Tech Bro) |
+| GET | `/api/ai/admin/stats` | Admin | - | Model, LLM calls, failures, empty replies, rate limits and latency; LLM vs canned answers; answers and votes submitted; active bots |
+| POST | `/internal/ai/players` | Service | `{room_code, persona?}` | 201 `{player_id, nickname, persona}`; called by room-service to add an AI player |
+| DELETE | `/internal/ai/players/{player_id}` | Service | - | 204; forget a bot |
+
+### admin-dashboard (`/admin`) and web-client (`/`)
+
+| Method | Path | Auth | Purpose |
+| --- | --- | --- | --- |
+| GET, POST | `/admin/login` | Public | Sign-in form (admin accounts only) |
+| GET | `/admin/` | Admin session | Overview: rooms, sockets, request rate, 4xx/5xx rates, service health, request-rate chart |
+| GET | `/admin/endpoints` | Admin session | Per-endpoint statistics table with a latency chart for the selected route |
+| GET | `/admin/logout` | Admin session | Sign out |
+| GET | `/` | Public | The game (React single-page app): home, host screen, player and audience phones |
+
+Every Python service also has `GET /health` (liveness) and `GET /ready` (Kafka, MongoDB and its own checks), used by Kubernetes probes and by stats-service. The gateway does not route them.
+
+### Use case 1: a guest joins a room and votes
 
 ```powershell
 $t = (Invoke-RestMethod -Method Post http://localhost:8080/api/auth/guest -ContentType application/json -Body '{"nickname":"Sam"}').access_token
@@ -217,4 +324,36 @@ Invoke-RestMethod -Method Post http://localhost:8080/api/rooms/QKZT/join -Header
 Invoke-RestMethod -Method Post http://localhost:8080/api/input/votes -Headers @{ Authorization = "Bearer $t" } -ContentType application/json -Body '{"room_code":"QKZT","matchup_id":"g_7f3k9q-r2-m3","answer_slot":"A"}'
 ```
 
-The vote returns `202 {"status": "accepted"}`; the result arrives over the websocket.
+The vote returns `202 {"status": "accepted"}`; the result arrives over the websocket as `matchup_result`.
+
+### Use case 2: a host starts a game against AI players
+
+```powershell
+$h = @{ Authorization = "Bearer " + (Invoke-RestMethod -Method Post http://localhost:8080/api/auth/guest -ContentType application/json -Body '{"nickname":"Host"}').access_token }
+```
+
+```powershell
+$room = Invoke-RestMethod -Method Post http://localhost:8080/api/rooms -Headers $h -ContentType application/json -Body '{"rounds":1,"ai_fill":"minimum"}'
+```
+
+Have one player join `$room.room_code` (use case 1), then start. The room is topped up to 3 players with AI players:
+
+```powershell
+Invoke-RestMethod -Method Post "http://localhost:8080/api/rooms/$($room.room_code)/start" -Headers $h
+```
+
+```powershell
+(Invoke-RestMethod "http://localhost:8080/api/rooms/$($room.room_code)" -Headers $h).players
+```
+
+### Use case 3: an admin reads the usage statistics
+
+```powershell
+$a = @{ Authorization = "Bearer " + (Invoke-RestMethod -Method Post http://localhost:8080/api/auth/login -ContentType application/json -Body '{"username":"admin","password":"localpass123"}').access_token }
+```
+
+```powershell
+(Invoke-RestMethod "http://localhost:8080/api/stats/endpoints?window=1h" -Headers $a) | ConvertTo-Json -Depth 4
+```
+
+Without the admin token, the same request returns 401 (no token) or 403 (not an admin).
