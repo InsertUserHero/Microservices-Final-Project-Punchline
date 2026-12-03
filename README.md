@@ -6,20 +6,20 @@ More documentation:
 
 | Document | What it covers |
 | --- | --- |
-| [Final report (Word)](docs/report/Punchline-Final-Report.docx) | Project report: description, requirements, snapshots, performance report, feedback (see [Report and presentation](#report-and-presentation)) |
-| [Final presentation (PowerPoint)](docs/report/Punchline-Final-Presentation.pptx) | The in-class presentation slides |
+| [Final report (Word)](Microservices%20Final%20Project%20Report%20-%20completed.docx) | Project report: description, requirements, snapshots, performance report, feedback (see [Report and presentation](#report-and-presentation)) |
+| [Final presentation (PowerPoint)](Microservices%20Final%20Project%20Presentation%20-%20updated.pptx) | The in-class presentation slides |
 | [CLOUD_SETUP.md](CLOUD_SETUP.md) | Deploying to DigitalOcean and tearing it down |
 | [loadtest/README.md](loadtest/README.md) | Running the load test locally and in the cloud, and charting the results |
-| [docs/Punchline-Services.pdf](docs/Punchline-Services.pdf) | Every service: what it does, its endpoints, Kafka topics and MongoDB collections (built by `docs/build_services_pdf.py`) |
+| [docs/analysis/Punchline-Services.pdf](docs/analysis/Punchline-Services.pdf) | Every service: what it does, its endpoints, Kafka topics and MongoDB collections |
 | [docs/analysis/uml-diagrams.md](docs/analysis/uml-diagrams.md) | UML diagrams: components, deployment, state machine, sequences, classes, Kafka topics |
 | [docs/analysis/findings.md](docs/analysis/findings.md) | Design analysis: AI agents and whether to combine services |
 
 ## Report and presentation
 
-The project report and the in-class presentation are in [`docs/report/`](docs/report):
+The project report and the in-class presentation are in the root of the repository:
 
-- **[Final report](docs/report/Punchline-Final-Report.docx)** (Word): what Punchline is, how it meets the minimum and additional requirements, snapshots of the app, the performance report with the load-test results and graphs, and project feedback.
-- **[Final presentation](docs/report/Punchline-Final-Presentation.pptx)** (PowerPoint): the problem and motivation, a tour of the app and the admin dashboard, the architecture and how the services connect, the technology used, load-test results, and what was learned.
+- **[Final report](Microservices%20Final%20Project%20Report%20-%20completed.docx)** (Word): what Punchline is, how it meets the minimum and additional requirements, snapshots of the app, the performance report with the load-test results and graphs, and project feedback.
+- **[Final presentation](Microservices%20Final%20Project%20Presentation%20-%20updated.pptx)** (PowerPoint): the problem and motivation, a tour of the app and the admin dashboard, the architecture and how the services connect, the technology used, load-test results, and what was learned.
 
 GitHub can't preview Word or PowerPoint files in the browser: use **Download** (or "View raw") to open them.
 
@@ -74,9 +74,10 @@ deploy/
 scripts/                    create_topics.sh, gen_keys.py, mint_tokens.py, run-tests.ps1
 tests/e2e/                  bots that play full games; AI-player and resilience tests
 loadtest/                   Locust load test: locustfile.py, run-steps.ps1, analyze.py (results/ is git-ignored)
-docs/                       services reference PDF (and its builder), UML diagrams, design analysis
-  report/                   final report (Word) and presentation (PowerPoint)
+docs/analysis/              services reference PDF, UML diagrams, design analysis
 docker-compose.yml          full local stack
+Microservices Final Project Report - completed.docx, ... Presentation - updated.pptx
+                            final report (Word) and presentation (PowerPoint)
 ```
 
 ## Local development
